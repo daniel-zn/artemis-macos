@@ -1,4 +1,5 @@
 #include <QtTest>
+#include <random>
 #include "clipboardsyncstate.h"
 
 using R = ClipboardSyncState::Result;
@@ -182,6 +183,115 @@ private slots:
         QVERIFY(s.beginSend("A"));
         s.endSend("A", R::Ok);
         QVERIFY(!s.acceptFetched("A", "A", "A"));
+    }
+    /// Property: toWire/fromWire round-trips arbitrary LF-normalised Unicode text and emits no bare LF on the wire.
+    void propertyWireRoundTripAndUnicode()
+    {
+        const QStringList alphabet = {
+            "a", "Z", "0", " ", "\t", "\n", "\r\n",
+            QString::fromUtf8("é"), QString::fromUtf8("中"), QString::fromUtf8("🚀"), QString::fromUtf8("👨‍👩‍👧")
+        };
+        std::mt19937_64 rng(0xC11B0001ULL);
+        for (int trial = 0; trial < 300; trial++) {
+            int len = static_cast<int>(rng() % 40);
+            QString s;
+            for (int i = 0; i < len; i++) {
+                s += alphabet[static_cast<int>(rng() % alphabet.size())];
+            }
+            QString norm = s;
+            norm.replace("\r\n", "\n");
+            QString wire = ClipboardSyncState::toWire(norm);
+#ifndef Q_OS_WIN32
+            for (int i = 0; i < wire.size(); i++) {
+                if (wire[i] == '\n') {
+                    QVERIFY2(i > 0 && wire[i - 1] == '\r', "bare LF found on wire");
+                }
+            }
+#endif
+            QCOMPARE(ClipboardSyncState::fromWire(wire), norm);
+        }
+    }
+
+    /// Property: fits() agrees with the exact UTF-8 byte limit (kMaxBytes) for 1-, 2-, 3-, and 4-byte Unicode characters.
+    void propertyFitsExactUtf8Bound()
+    {
+        const QString units[] = {
+            QStringLiteral("a"),
+            QString::fromUtf8("é"),
+            QString::fromUtf8("中"),
+            QString::fromUtf8("🚀")
+        };
+        for (const QString& u : units) {
+            int bytesPerUnit = u.toUtf8().size();
+            int exactCount = ClipboardSyncState::kMaxBytes / bytesPerUnit;
+            QString fitsStr = u.repeated(exactCount);
+            QCOMPARE(ClipboardSyncState::fits(fitsStr), fitsStr.toUtf8().size() <= ClipboardSyncState::kMaxBytes);
+            QVERIFY(ClipboardSyncState::fits(fitsStr));
+            QString overStr = u.repeated(exactCount + 1);
+            QCOMPARE(ClipboardSyncState::fits(overStr), overStr.toUtf8().size() <= ClipboardSyncState::kMaxBytes);
+            QVERIFY(!ClipboardSyncState::fits(overStr));
+        }
+    }
+
+    /// Property: random send/fetch sequences never echo, keep permission refusals monotonic, and never overwrite a newer local copy.
+    void propertyStateMachineNoEchoAndMonotonicPermissions()
+    {
+        const QStringList pool = { "", "alpha", "beta\ngamma", QString::fromUtf8("日本語"), QString::fromUtf8("🎉") };
+        std::mt19937_64 rng(0xC11B0002ULL);
+
+        for (int trial = 0; trial < 200; trial++) {
+            ClipboardSyncState s;
+            bool sendEverDenied = false;
+            bool fetchEverDenied = false;
+            bool everUnsupported = false;
+            QString inFlight;
+
+            for (int step = 0; step < 30; step++) {
+                int op = static_cast<int>(rng() % 4);
+                if (op == 0) {
+                    QString text = pool[static_cast<int>(rng() % pool.size())];
+                    bool started = s.beginSend(text);
+                    if (sendEverDenied || everUnsupported || text.isEmpty()) {
+                        QVERIFY(!started);
+                    }
+                    if (started) {
+                        inFlight = text;
+                    }
+                } else if (op == 1 && !inFlight.isEmpty()) {
+                    R res = static_cast<R>(rng() % 4);
+                    s.endSend(inFlight, res);
+                    if (res == R::Ok) {
+                        // Immediate echo back from host must be ignored
+                        QVERIFY(!s.acceptFetched(inFlight, "x", "x"));
+                    } else if (res == R::Denied) {
+                        sendEverDenied = true;
+                    } else if (res == R::Unsupported) {
+                        everUnsupported = true;
+                    }
+                    inFlight.clear();
+                } else if (op == 2) {
+                    if (!s.canFetch()) {
+                        QVERIFY(fetchEverDenied || everUnsupported);
+                    }
+                    R res = static_cast<R>(rng() % 4);
+                    s.endFetch(res);
+                    if (res == R::Denied) fetchEverDenied = true;
+                    else if (res == R::Unsupported) everUnsupported = true;
+                } else {
+                    QString hostText = pool[static_cast<int>(rng() % pool.size())];
+                    QString localAtReq = pool[static_cast<int>(rng() % pool.size())];
+                    QString localNow = pool[static_cast<int>(rng() % pool.size())];
+                    bool accepted = s.acceptFetched(hostText, localAtReq, localNow);
+                    if (hostText.isEmpty() || hostText == localNow || localNow != localAtReq) {
+                        QVERIFY(!accepted);
+                    }
+                    if (accepted) {
+                        // Accepting host text must not immediately re-send it as a local change
+                        QVERIFY(!s.beginSend(hostText));
+                    }
+                }
+            }
+        }
     }
 };
 

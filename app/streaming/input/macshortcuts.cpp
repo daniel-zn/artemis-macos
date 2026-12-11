@@ -171,6 +171,10 @@ std::vector<MacShortcuts::HostKey> MacShortcuts::key(short vk, bool down, bool e
     }
 
     if (rule == nullptr) {
+        auto it = m_Pressed.find(vk);
+        if (it != m_Pressed.end() && it->second != vk) {
+            send(it->second, false, isExtended(it->second), out);
+        }
         sync(desiredModifiers(), out);
         m_Pressed[vk] = vk;
         send(vk, true, extended, out);
@@ -191,6 +195,10 @@ std::vector<MacShortcuts::HostKey> MacShortcuts::key(short vk, bool down, bool e
     if (rule->tapFirst != 0) {
         send(rule->tapFirst, true, isExtended(rule->tapFirst), out);
         send(rule->tapFirst, false, isExtended(rule->tapFirst), out);
+    }
+    auto it = m_Pressed.find(vk);
+    if (it != m_Pressed.end() && it->second != rule->hostKey) {
+        send(it->second, false, it->second == vk ? extended : isExtended(it->second), out);
     }
     m_Pressed[vk] = rule->hostKey;
     send(rule->hostKey, true, isExtended(rule->hostKey), out);

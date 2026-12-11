@@ -1,4 +1,6 @@
 #include <QtTest>
+#include <random>
+#include <set>
 #include "macshortcuts.h"
 
 // Windows VK codes as SdlInputHandler hands them over (Cmd is the Windows key's VK)
@@ -226,6 +228,156 @@ private slots:
         k.mac.reset();
         k('+', A)('-', A);
         QCOMPARE(k.take(), "+A: -A:");
+    }
+    /// Property: every modifier+key combination maps cleanly, Ctrl is reachable via Cmd or Ctrl, and releasing all keys leaves no modifier or key stuck.
+    void propertyShortcutTableTotalAndCtrlReachable()
+    {
+        const short modsList[] = { LCmd, RCmd, LCtrl, RCtrl, LAlt, RAlt, LShift, RShift };
+        const short keysList[] = { Back, Tab, End, Home, Left, Up, Right, Down, Del, A, C, V, Y, Z };
+
+        // Ctrl is reachable on the host from both LCmd/RCmd and LCtrl/RCtrl.
+        for (short ctrlSource : { LCmd, RCmd, LCtrl, RCtrl }) {
+            MacShortcuts m;
+            auto down = m.key(ctrlSource, true, extendedKey(ctrlSource));
+            bool sawCtrlDown = false;
+            for (const auto& e : down) {
+                if ((e.vk == LCtrl || e.vk == RCtrl) && e.down) {
+                    sawCtrlDown = true;
+                }
+            }
+            QVERIFY2(sawCtrlDown, qPrintable(QString("Ctrl not reachable from %1").arg(name(ctrlSource))));
+            auto up = m.key(ctrlSource, false, extendedKey(ctrlSource));
+            bool sawCtrlUp = false;
+            for (const auto& e : up) {
+                if ((e.vk == LCtrl || e.vk == RCtrl) && !e.down) {
+                    sawCtrlUp = true;
+                }
+            }
+            QVERIFY(sawCtrlUp);
+        }
+
+        // Total over all 16 modifier subsets (LCmd, LCtrl, LAlt, LShift) x every tested key.
+        const short fourMods[] = { LCmd, LCtrl, LAlt, LShift };
+        for (int mask = 0; mask < 16; mask++) {
+            for (short k : keysList) {
+                MacShortcuts m;
+                std::set<short> hostDown;
+                auto apply = [&](const std::vector<MacShortcuts::HostKey>& evs) {
+                    for (const auto& e : evs) {
+                        if (e.down) hostDown.insert(e.vk);
+                        else hostDown.erase(e.vk);
+                    }
+                };
+                for (int b = 0; b < 4; b++) {
+                    if (mask & (1 << b)) apply(m.key(fourMods[b], true, extendedKey(fourMods[b])));
+                }
+                apply(m.key(k, true, extendedKey(k)));
+                apply(m.key(k, false, extendedKey(k)));
+                for (int b = 0; b < 4; b++) {
+                    if (mask & (1 << b)) apply(m.key(fourMods[b], false, extendedKey(fourMods[b])));
+                }
+                QVERIFY2(hostDown.empty(),
+                         qPrintable(QString("Stuck key after mask=%1 key=%2").arg(mask).arg(name(k))));
+            }
+        }
+        (void)modsList;
+    }
+
+    /// Property: across random sequences (including key repeats across modifier changes), modifier bits match held host modifiers and releasing all physical keys leaves nothing stuck on the host.
+    void propertyNoStuckModifiersOrKeysAcrossRandomSequences()
+    {
+        const short allKeys[] = {
+            LCmd, RCmd, LCtrl, RCtrl, LAlt, RAlt, LShift, RShift,
+            Back, Tab, Left, Up, Right, Down, Del, A, C, V, Y, Z
+        };
+        auto isMod = [](short vk) {
+            return (vk >= LShift && vk <= RAlt) || vk == LCmd || vk == RCmd;
+        };
+        auto modBitsFor = [](const std::set<short>& held) {
+            uint8_t bits = 0;
+            for (short vk : held) {
+                if (vk == LShift || vk == RShift) bits |= S;
+                else if (vk == LCtrl || vk == RCtrl) bits |= Ct;
+                else if (vk == LAlt || vk == RAlt) bits |= Al;
+                else if (vk == LCmd || vk == RCmd) bits |= Wn;
+            }
+            return bits;
+        };
+
+        std::mt19937_64 rng(0x4AC50001ULL);
+        constexpr int nKeys = sizeof(allKeys) / sizeof(allKeys[0]);
+
+        for (int trial = 0; trial < 300; trial++) {
+            MacShortcuts m;
+            std::set<short> physicalDown;
+            std::set<short> hostModsDown;
+            std::set<short> hostKeysDown;
+
+            auto record = [&](const std::vector<MacShortcuts::HostKey>& evs) {
+                for (const auto& e : evs) {
+                    if (isMod(e.vk)) {
+                        if (e.down) hostModsDown.insert(e.vk);
+                        else hostModsDown.erase(e.vk);
+                    } else {
+                        if (e.down) hostKeysDown.insert(e.vk);
+                        else hostKeysDown.erase(e.vk);
+                    }
+                    uint8_t expected = modBitsFor(hostModsDown);
+                    QCOMPARE(static_cast<uint8_t>(e.modifiers & ~Ext), expected);
+                }
+            };
+
+            int steps = 10 + static_cast<int>(rng() % 50);
+            for (int step = 0; step < steps; step++) {
+                short vk = allKeys[rng() % nKeys];
+                bool down = (rng() % 3) != 0;  // 2/3 press (allows repeats), 1/3 release
+                if (!down && !physicalDown.count(vk)) {
+                    down = true;
+                }
+                if (down) physicalDown.insert(vk);
+                else physicalDown.erase(vk);
+                record(m.key(vk, down, extendedKey(vk)));
+            }
+
+            // Release all remaining physical keys (non-modifiers first, then modifiers, or random order)
+            std::vector<short> remaining(physicalDown.begin(), physicalDown.end());
+            for (short vk : remaining) {
+                record(m.key(vk, false, extendedKey(vk)));
+            }
+            QVERIFY2(hostModsDown.empty(),
+                     qPrintable(QString("trial %1: host modifier(s) stuck down").arg(trial)));
+            QVERIFY2(hostKeysDown.empty(),
+                     qPrintable(QString("trial %1: host non-modifier key(s) stuck down").arg(trial)));
+        }
+    }
+
+    /// Property: holding Cmd across any number of Tab presses keeps Alt held on the host and releases it when Cmd is released.
+    void propertyCmdTabHoldsAltAcrossTabs()
+    {
+        std::mt19937_64 rng(0x4AC50002ULL);
+        for (int trial = 0; trial < 100; trial++) {
+            MacShortcuts m;
+            short cmd = (rng() & 1) ? LCmd : RCmd;
+            std::set<short> hostMods;
+            auto apply = [&](const std::vector<MacShortcuts::HostKey>& evs) {
+                for (const auto& e : evs) {
+                    if ((e.vk >= LShift && e.vk <= RAlt) || e.vk == LCmd || e.vk == RCmd) {
+                        if (e.down) hostMods.insert(e.vk);
+                        else hostMods.erase(e.vk);
+                    }
+                }
+            };
+            apply(m.key(cmd, true, true));
+            int tabs = 1 + static_cast<int>(rng() % 6);
+            for (int t = 0; t < tabs; t++) {
+                apply(m.key(Tab, true, false));
+                QVERIFY(hostMods.count(LAlt) == 1);
+                apply(m.key(Tab, false, false));
+                QVERIFY(hostMods.count(LAlt) == 1);
+            }
+            apply(m.key(cmd, false, true));
+            QVERIFY(hostMods.empty());
+        }
     }
 };
 

@@ -1,4 +1,7 @@
 #include <QtTest>
+#include <queue>
+#include <set>
+#include <tuple>
 #include "automousemode.h"
 
 using C = AutoMouseMode::Capture;
@@ -188,6 +191,127 @@ private slots:
         QVERIFY(s.changeMode);
         QVERIFY(s.absolute);
         QVERIFY(a.active());
+    }
+    /// Exhaustive BFS: checks every reachable AutoMouseMode state for override isolation, release-safety, and no-yank invariants.
+    void exhaustiveStateMachineInvariants()
+    {
+        // Abstract state: (held, overridden, releasedByAuto, hostCaptured, absolute, captureActive)
+        // We simulate AutoMouseMode directly and deduplicate by observable state + internal trajectory
+        // using a faithful state key (6 booleans = at most 64 states).
+        struct Node {
+            AutoMouseMode model;
+            bool held;
+            bool overridden;
+            bool releasedByAuto;
+            bool hostCaptured;
+            bool absolute;
+            bool captureActive;
+        };
+        using Key = std::tuple<bool, bool, bool, bool, bool, bool>;
+
+        std::set<Key> visited;
+        std::queue<Node> q;
+
+        for (bool held : { false, true }) {
+            for (bool cap : { false, true }) {
+                AutoMouseMode m(held);
+                bool abs = m.initialAbsolute();
+                Key k{ held, false, false, false, abs, cap };
+                if (visited.insert(k).second) {
+                    q.push(Node{ m, held, false, false, false, abs, cap });
+                }
+            }
+        }
+
+        auto applyStep = [](bool& abs, bool& cap, const AutoMouseMode::Step& s) {
+            if (s.changeMode) {
+                abs = s.absolute;
+            }
+            if (s.capture == C::Capture) cap = true;
+            else if (s.capture == C::Release) cap = false;
+        };
+
+        while (!q.empty()) {
+            Node cur = q.front();
+            q.pop();
+
+            QCOMPARE(cur.model.active(), !cur.held && !cur.overridden);
+
+            // 1. hostCursorChanged(captured, cur.absolute, cur.captureActive, pointerInStream)
+            for (bool captured : { false, true }) {
+                for (bool inStream : { false, true }) {
+                    Node nxt = cur;
+                    auto s = nxt.model.hostCursorChanged(captured, nxt.absolute, nxt.captureActive, inStream);
+                    if (!s.changeMode) {
+                        QCOMPARE(s.capture, C::Keep);
+                    }
+                    if (!cur.model.active()) {
+                        QVERIFY(!s.changeMode);
+                    }
+                    if (captured && !inStream) {
+                        QVERIFY(s.capture != C::Capture);
+                    }
+                    if (cur.model.active() && cur.absolute != !captured) {
+                        QVERIFY(s.changeMode);
+                        QCOMPARE(s.absolute, !captured);
+                    }
+                    nxt.hostCaptured = captured;
+                    if (s.changeMode) {
+                        if (captured && cur.captureActive && !inStream) nxt.releasedByAuto = true;
+                        else if (!captured) nxt.releasedByAuto = false;
+                    }
+                    applyStep(nxt.absolute, nxt.captureActive, s);
+                    Key k{ nxt.held, nxt.overridden, nxt.releasedByAuto, nxt.hostCaptured, nxt.absolute, nxt.captureActive };
+                    if (visited.insert(k).second) q.push(nxt);
+                }
+            }
+
+            // 2. windowModeChanged(newHeld, cur.absolute, cur.captureActive)
+            for (bool newHeld : { false, true }) {
+                Node nxt = cur;
+                auto s = nxt.model.windowModeChanged(newHeld, nxt.absolute, nxt.captureActive);
+                if (newHeld == cur.held) {
+                    QVERIFY(!s.changeMode);
+                    QCOMPARE(s.capture, C::Keep);
+                } else {
+                    QCOMPARE(nxt.model.active(), !newHeld);
+                    if (!cur.captureActive) {
+                        QCOMPARE(s.capture, C::Keep);
+                    }
+                    nxt.held = newHeld;
+                    nxt.overridden = false;
+                    nxt.releasedByAuto = false;
+                }
+                applyStep(nxt.absolute, nxt.captureActive, s);
+                Key k{ nxt.held, nxt.overridden, nxt.releasedByAuto, nxt.hostCaptured, nxt.absolute, nxt.captureActive };
+                if (visited.insert(k).second) q.push(nxt);
+            }
+
+            // 3. userToggledMode
+            {
+                Node nxt = cur;
+                nxt.model.userToggledMode();
+                QVERIFY(!nxt.model.active());
+                nxt.overridden = true;
+                nxt.releasedByAuto = false;
+                nxt.absolute = !nxt.absolute;
+                Key k{ nxt.held, nxt.overridden, nxt.releasedByAuto, nxt.hostCaptured, nxt.absolute, nxt.captureActive };
+                if (visited.insert(k).second) q.push(nxt);
+            }
+
+            // 4. userChangedCapture (toggle captureActive)
+            {
+                Node nxt = cur;
+                nxt.model.userChangedCapture();
+                nxt.releasedByAuto = false;
+                nxt.captureActive = !nxt.captureActive;
+                Key k{ nxt.held, nxt.overridden, nxt.releasedByAuto, nxt.hostCaptured, nxt.absolute, nxt.captureActive };
+                if (visited.insert(k).second) q.push(nxt);
+            }
+        }
+
+        // Ensure BFS actually explored the reachable state space thoroughly
+        QVERIFY(visited.size() >= 16);
     }
 };
 

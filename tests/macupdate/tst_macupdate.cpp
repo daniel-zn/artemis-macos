@@ -1,4 +1,8 @@
 #include <QtTest>
+#include <QCryptographicHash>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <random>
 #include "macupdate.h"
 
 using namespace MacUpdate;
@@ -237,6 +241,93 @@ private slots:
         QString why = installBlocker(app);
         QFile::setPermissions(folder, QFile::ReadOwner | QFile::WriteOwner | QFile::ExeOwner);
         QVERIFY(why.contains("no permission"));
+    }
+    /// Property: parseManifest rejects non-hex SHA-256, non-HTTPS/hostless URLs, and non-positive builds; supportsMinimum rejects malformed OS strings; decide downloads iff strictly newer and OS supported.
+    void propertyManifestAndDecisionInvariants()
+    {
+        std::mt19937_64 rng(0x09DA0001ULL);
+        auto randHex = [&](int len, bool corrupt) {
+            static const char hex[] = "0123456789abcdef";
+            QString s;
+            s.reserve(len);
+            for (int i = 0; i < len; i++) s.append(hex[rng() % 16]);
+            if (corrupt && len > 0) {
+                s[static_cast<int>(rng() % len)] = 'g';
+            }
+            return s;
+        };
+
+        for (int trial = 0; trial < 300; trial++) {
+            int build = static_cast<int>(rng() % 5000) - 200;
+            bool badSha = (rng() % 4) == 0;
+            bool badUrl = (rng() % 4) == 0;
+            QString sha = badSha ? randHex(64, true) : randHex(64, false);
+            QString url = badUrl
+                ? ((rng() & 1) ? QStringLiteral("http://example.com/a.dmg") : QStringLiteral("https:///a.dmg"))
+                : QStringLiteral("https://example.com/Artemis-%1.dmg").arg(trial);
+
+            QJsonObject app;
+            app["url"] = url;
+            app["sha256"] = sha;
+            app["size"] = 12345;
+            QJsonObject root;
+            root["version"] = "1.0.0";
+            root["build"] = build;
+            root["minimumMacOS"] = "14.0";
+            root["app"] = app;
+
+            Manifest m;
+            QString err;
+            bool parsed = parseManifest(QJsonDocument(root).toJson(), m, &err);
+            bool expectParsed = (build > 0) && !badSha && !badUrl;
+            QCOMPARE(parsed, expectParsed);
+
+            if (parsed) {
+                int current = static_cast<int>(rng() % 5000);
+                int waiting = static_cast<int>(rng() % 5000);
+                int osMajor = 12 + static_cast<int>(rng() % 6);
+                int osMinor = static_cast<int>(rng() % 6);
+                QOperatingSystemVersion os(QOperatingSystemVersion::MacOS, osMajor, osMinor, 0);
+                Decision d = decide(m, current, waiting, os);
+                if (m.build <= qMax(current, waiting)) {
+                    QCOMPARE(d, Decision::UpToDate);
+                } else if (osMajor < 14) {
+                    QCOMPARE(d, Decision::NeedsNewerMacOS);
+                } else {
+                    QCOMPARE(d, Decision::Download);
+                }
+            }
+        }
+
+        // Malformed minimumMacOS strings must never be accepted as supported.
+        const QStringList malformed = { "abc", "14.x", "-1.0", "14.-2", "14.0.0.1", "14..0" };
+        QOperatingSystemVersion mac15(QOperatingSystemVersion::MacOS, 15, 0, 0);
+        for (const QString& bad : malformed) {
+            QVERIFY2(!supportsMinimum(bad, mac15),
+                     qPrintable(QString("Malformed minimumMacOS accepted: %1").arg(bad)));
+        }
+    }
+
+    /// Property: verifyChecksum accepts random payloads matching their SHA-256 and rejects any single-bit flip.
+    void propertyVerifyChecksumRejectsAnyBitFlip()
+    {
+        std::mt19937_64 rng(0x09DA0002ULL);
+        for (int trial = 0; trial < 40; trial++) {
+            int len = 1 + static_cast<int>(rng() % 2048);
+            QByteArray data(len, Qt::Uninitialized);
+            for (int i = 0; i < len; i++) {
+                data[i] = static_cast<char>(rng() & 0xFF);
+            }
+            QString path = writeFile(QStringLiteral("prop-%1.bin").arg(trial), data);
+            QString sha = QString::fromLatin1(QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+            QVERIFY(verifyChecksum(path, sha).isEmpty());
+
+            // Flip 1 bit and verify rejection
+            int pos = static_cast<int>(rng() % len);
+            data[pos] = static_cast<char>(data[pos] ^ (1 << (rng() % 8)));
+            QString badPath = writeFile(QStringLiteral("prop-%1-bad.bin").arg(trial), data);
+            QVERIFY(!verifyChecksum(badPath, sha).isEmpty());
+        }
     }
 };
 

@@ -42,10 +42,21 @@ bool parseManifest(const QByteArray& json, Manifest& out, QString* error, bool a
     m.url = QUrl(app.value("url").toString());
     m.size = (qint64)app.value("size").toDouble();
     m.sha256 = app.value("sha256").toString().toLower();
-    if (m.version.isEmpty() || m.build <= 0 || m.sha256.size() != 64 || !m.url.isValid()) {
+    auto isHex64 = [](const QString& s) {
+        if (s.size() != 64) {
+            return false;
+        }
+        for (QChar c : s) {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (m.version.isEmpty() || m.build <= 0 || !isHex64(m.sha256) || !m.url.isValid()) {
         return fail(QStringLiteral("The update information is incomplete."));
     }
-    if (m.url.scheme() != "https" && !(allowFile && m.url.isLocalFile())) {
+    if ((m.url.scheme() != "https" || m.url.host().isEmpty()) && !(allowFile && m.url.isLocalFile())) {
         return fail(QStringLiteral("The update isn’t offered over a secure connection."));
     }
     out = m;
@@ -58,9 +69,17 @@ bool supportsMinimum(const QString& minimum, QOperatingSystemVersion os)
         return true;
     }
     QStringList parts = minimum.trimmed().split('.');
+    if (parts.size() > 3) {
+        return false;
+    }
     int required[3] = { 0, 0, 0 };
-    for (int i = 0; i < 3 && i < parts.size(); i++) {
-        required[i] = parts[i].toInt();
+    for (int i = 0; i < parts.size(); i++) {
+        bool ok = false;
+        int val = parts[i].toInt(&ok);
+        if (!ok || val < 0) {
+            return false;
+        }
+        required[i] = val;
     }
     int current[3] = { os.majorVersion(), qMax(os.minorVersion(), 0), qMax(os.microVersion(), 0) };
     for (int i = 0; i < 3; i++) {
