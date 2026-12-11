@@ -13,6 +13,8 @@
 #include <QFontDatabase>
 #include <QRawFont>
 #include <QtEndian>
+#include <QCryptographicHash>
+#include <QStandardPaths>
 #include <QCursor>
 #include <QElapsedTimer>
 #include <QTemporaryFile>
@@ -878,7 +880,26 @@ int main(int argc, char *argv[])
     // characters Orbix lacks (: ; ( ) + % and others).
     QFile orbix(QCoreApplication::applicationDirPath() + "/../Resources/fonts/Orbix-Regular.otf");
     QByteArray orbixData = orbix.open(QIODevice::ReadOnly) ? orbix.readAll() : QByteArray();
-    QByteArray orbixLetters = fontDataWithoutDigits(orbixData);
+    QByteArray orbixLetters;
+    if (!orbixData.isEmpty()) {
+        QString cacheDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+        QString cacheHash = QString::fromLatin1(QCryptographicHash::hash(orbixData, QCryptographicHash::Sha256).toHex().left(16));
+        QString cachePath = cacheDir + "/orbix-nodigits-" + cacheHash + ".otf";
+        QFile cached(cachePath);
+        if (cached.open(QIODevice::ReadOnly)) {
+            orbixLetters = cached.readAll();
+        }
+        if (orbixLetters.isEmpty()) {
+            orbixLetters = fontDataWithoutDigits(orbixData);
+            if (!orbixLetters.isEmpty() && !cacheDir.isEmpty()) {
+                QDir().mkpath(cacheDir);
+                QFile out(cachePath);
+                if (out.open(QIODevice::WriteOnly)) {
+                    out.write(orbixLetters);
+                }
+            }
+        }
+    }
     if (QFontDatabase::addApplicationFontFromData(orbixLetters.isEmpty() ? orbixData : orbixLetters) >= 0) {
         // The same font for the window titles AppKit draws
         NativeChrome::setInterfaceFontData(orbixLetters.isEmpty() ? orbixData : orbixLetters);

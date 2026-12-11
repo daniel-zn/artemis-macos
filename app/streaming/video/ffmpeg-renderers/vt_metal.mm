@@ -22,6 +22,9 @@ extern "C" {
     #include <libavutil/pixdesc.h>
 }
 
+#include <mutex>
+#include <unordered_map>
+
 struct CscParams
 {
     simd_half3x3 matrix;
@@ -568,8 +571,11 @@ public:
         [commandBuffer presentDrawable:drawable];
         [commandBuffer commit];
 
-        // Wait for the command buffer to complete and free our CVMetalTextureCache references
-        [commandBuffer waitUntilCompleted];
+        // Hardware frames release their CVMetalTextureCache refs in addCompletedHandler above;
+        // only software frames reuse m_SwMappingTextures and must wait for GPU completion.
+        if (frame->format != AV_PIX_FMT_VIDEOTOOLBOX) {
+            [commandBuffer waitUntilCompleted];
+        }
     }}
 
     // Caller frees frame after we return
@@ -705,23 +711,37 @@ public:
             return false;
         }
 
-        // Compile our shaders
-        QString shaderSource = QString::fromUtf8(Path::readDataFile("vt_renderer.metal"));
-        m_ShaderLibrary = [device newLibraryWithSource:shaderSource.toNSString() options:nullptr error:nullptr];
-        if (!m_ShaderLibrary) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "Failed to compile shaders");
-            return false;
-        }
-
-        // Create a command queue for submission
-        m_CommandQueue = [device newCommandQueue];
-
         // Add the Metal view to the window if we're not in test-only mode
         //
         // NB: Test-only renderers may be created on a non-main thread, so
-        // we don't want to touch the view hierarchy in that context.
+        // we don't want to touch the view hierarchy in that context, and they
+        // only exercise CVMetalTextureCache mapping (not shader rendering).
         if (!params->testOnly) {
+            // Cache the compiled Metal shader library per GPU device across sessions
+            {
+                static std::mutex s_ShaderCacheLock;
+                static std::unordered_map<uint64_t, id<MTLLibrary>> s_ShaderCache;
+                std::lock_guard<std::mutex> lock(s_ShaderCacheLock);
+                auto it = s_ShaderCache.find(device.registryID);
+                if (it != s_ShaderCache.end()) {
+                    m_ShaderLibrary = [it->second retain];
+                }
+                else {
+                    QString shaderSource = QString::fromUtf8(Path::readDataFile("vt_renderer.metal"));
+                    id<MTLLibrary> compiled = [device newLibraryWithSource:shaderSource.toNSString() options:nullptr error:nullptr];
+                    if (!compiled) {
+                        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                                     "Failed to compile shaders");
+                        return false;
+                    }
+                    s_ShaderCache[device.registryID] = [compiled retain];
+                    m_ShaderLibrary = compiled;
+                }
+            }
+
+            // Create a command queue for submission
+            m_CommandQueue = [device newCommandQueue];
+
             m_MetalView = SDL_Metal_CreateView(m_Window);
             if (!m_MetalView) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,

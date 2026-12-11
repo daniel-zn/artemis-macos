@@ -31,8 +31,13 @@ fi
 
 [ "$SIGNING_IDENTITY" == "" ] || git diff-index --quiet HEAD -- || fail "Signed release builds must not have unstaged changes!"
 
-echo Updating dependencies
-python3 $SOURCE_ROOT/setup-deps.py
+echo Checking dependencies
+DEPS_TAG=$(grep -E '^TAG = ' "$SOURCE_ROOT/setup-deps.py")
+if [ ! -d "$SOURCE_ROOT/libs/mac" ] || [ "$(cat "$SOURCE_ROOT/libs/.integrate-deps" 2>/dev/null)" != "$DEPS_TAG" ]; then
+  echo Updating dependencies
+  python3 "$SOURCE_ROOT/setup-deps.py" || fail "setup-deps.py failed!"
+  echo "$DEPS_TAG" > "$SOURCE_ROOT/libs/.integrate-deps"
+fi
 
 echo Cleaning output directories
 rm -rf $BUILD_FOLDER

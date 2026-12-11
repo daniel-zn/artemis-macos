@@ -10,6 +10,11 @@ set -euo pipefail
 out="${1:?output folder}"
 icon="$(cd "$(dirname "$0")/../app/deploy/macos/icon" && pwd)/Artemis.icon"
 mkdir -p "$out"
+if [[ -s "$out/Assets.car" && -s "$out/Artemis.icns" ]] && \
+   [[ -z "$(find "$icon" -newer "$out/Assets.car" -print -quit 2>/dev/null)" ]] && \
+   [[ -z "$(find "$icon" -newer "$out/Artemis.icns" -print -quit 2>/dev/null)" ]]; then
+  exit 0
+fi
 rm -f "$out/Assets.car" "$out/Artemis.icns"
 xcrun actool --compile "$out" --platform macosx --minimum-deployment-target 13.0 \
   --app-icon Artemis --output-partial-info-plist "$out/partial.plist" "$icon" >/dev/null

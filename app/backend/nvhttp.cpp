@@ -542,9 +542,11 @@ NvHTTP::openConnection(QUrl baseUrl,
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
     // Use fine-grained idle timeouts to avoid calling QNetworkAccessManager::clearAccessCache(),
-    // which tears down the NAM's global thread each time. We must not keep persistent connections
-    // or GFE will puke.
-    request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, 0);
+    // which tears down the NAM's global thread each time. GFE pukes on persistent connections,
+    // while Sunshine/Apollo (m_UseTrueUid) supports HTTP/TLS keep-alive and benefits from reuse.
+    if (!m_UseTrueUid) {
+        request.setAttribute(QNetworkRequest::ConnectionCacheExpiryTimeoutSecondsAttribute, 0);
+    }
 #endif
 
     auto sslErrorsConnection = connect(m_Nam, &QNetworkAccessManager::sslErrors, this, &NvHTTP::handleSslErrors);

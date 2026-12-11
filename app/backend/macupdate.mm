@@ -178,24 +178,28 @@ static QString requirementFor(const QString& team)
     return QStringLiteral("anchor apple generic and certificate leaf[subject.OU] = \"%1\"").arg(team);
 }
 
-// Checks the signed code at `path` strictly (every nested library and architecture), and that
-// it meets `requirementText` when one is given. Empty on success.
-static QString checkSignature(const QString& path, const QString& requirementText)
+// Checks the signed code at `path` with `flags`, and that it meets `requirementText` when one
+// is given. Empty on success.
+static QString checkSignature(const QString& path, const QString& requirementText,
+                              SecCSFlags flags = kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate,
+                              OSStatus* outStatus = nullptr)
 {
     NSURL* url = [NSURL fileURLWithPath:path.toNSString()];
     SecStaticCodeRef code = nullptr;
     if (SecStaticCodeCreateWithPath((__bridge CFURLRef)url, kSecCSDefaultFlags, &code) != errSecSuccess || !code) {
+        if (outStatus) *outStatus = errSecCSUnsigned;
         return QStringLiteral("it isn’t signed code");
     }
     SecRequirementRef requirement = nullptr;
     if (!requirementText.isEmpty() &&
         SecRequirementCreateWithString((__bridge CFStringRef)requirementText.toNSString(), kSecCSDefaultFlags, &requirement) != errSecSuccess) {
         CFRelease(code);
+        if (outStatus) *outStatus = errSecCSBadObjectFormat;
         return QStringLiteral("not a code requirement");
     }
     CFErrorRef cfError = nullptr;
-    OSStatus status = SecStaticCodeCheckValidityWithErrors(
-        code, kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate, requirement, &cfError);
+    OSStatus status = SecStaticCodeCheckValidityWithErrors(code, flags, requirement, &cfError);
+    if (outStatus) *outStatus = status;
     QString reason;
     if (status != errSecSuccess) {
         reason = cfError ? QString::fromNSString(((__bridge NSError*)cfError).localizedDescription)
@@ -224,8 +228,10 @@ QString teamOf(const QString& appPath)
         CFRelease(info);
     }
     CFRelease(code);
-    // Only a team Apple's chain vouches for: an ad hoc or self-made certificate can name any team
-    if (team.isEmpty() || !checkSignature(appPath, requirementFor(team)).isEmpty()) {
+    // Only a team Apple's chain vouches for: an ad hoc or self-made certificate can name any team.
+    // Checking the main bundle with kSecCSDefaultFlags verifies the certificate chain without
+    // re-hashing every nested framework on every launch.
+    if (team.isEmpty() || !checkSignature(appPath, requirementFor(team), kSecCSDefaultFlags).isEmpty()) {
         return QString();
     }
     return team;
@@ -241,12 +247,15 @@ QString verifyApp(const QString& appPath, const QString& bundleId, int build, co
         QString::fromNSString(identifier) != bundleId || QString::fromNSString(version).toInt() != build) {
         return QStringLiteral("The download isn’t Artemis build %1.").arg(build);
     }
-    QString reason = checkSignature(appPath, QString());
+    OSStatus status = errSecSuccess;
+    QString reason = checkSignature(appPath, team.isEmpty() ? QString() : requirementFor(team),
+                                    kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate,
+                                    &status);
     if (!reason.isEmpty()) {
+        if (!team.isEmpty() && status == errSecCSReqFailed) {
+            return QStringLiteral("The update isn’t signed by the same developer (%1).").arg(team);
+        }
         return QStringLiteral("The update’s signature is invalid: %1").arg(reason);
-    }
-    if (!team.isEmpty() && !checkSignature(appPath, requirementFor(team)).isEmpty()) {
-        return QStringLiteral("The update isn’t signed by the same developer (%1).").arg(team);
     }
     return QString();
 }

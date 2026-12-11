@@ -229,6 +229,18 @@ private slots:
         QVERIFY(!extractApp(emptyDmg, m_Dir.path() + "/none").isEmpty());
     }
 
+    // Verifies that single-pass signature validation distinguishes invalid signatures from wrong-team builds.
+    void distinguishesTamperedFromWrongTeam()
+    {
+        QString altered = makeApp("altered-team", kBundleId, 3430);
+        QFile res(altered + "/Contents/Resources/data.txt");
+        QVERIFY(res.open(QIODevice::Append));
+        res.write(" tampered");
+        res.close();
+        QString why = verifyApp(altered, kBundleId, 3430, "6G4QGZ2Q95");
+        QVERIFY(why.contains("signature is invalid"));
+    }
+
     // Where the app can be replaced
     void installsOnlyWhereItCan()
     {

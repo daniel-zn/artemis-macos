@@ -41,6 +41,11 @@ static ArtemisUpdateMenuTarget* s_MenuTarget;
 // Artemis quit mid-download)
 static void cleanUpLeftovers()
 {
+    QDir temp(QDir::tempPath());
+    QStringList leftovers = temp.entryList({ "ArtemisUpdate-*" }, QDir::Dirs | QDir::NoDotAndDotDot);
+    if (leftovers.isEmpty()) {
+        return;
+    }
     QProcess info;
     info.start("/usr/bin/hdiutil", { "info", "-plist" });
     if (info.waitForFinished(30000)) {
@@ -59,8 +64,7 @@ static void cleanUpLeftovers()
             }
         }
     }
-    QDir temp(QDir::tempPath());
-    for (const QString& name : temp.entryList({ "ArtemisUpdate-*" }, QDir::Dirs | QDir::NoDotAndDotDot)) {
+    for (const QString& name : leftovers) {
         QDir(temp.filePath(name)).removeRecursively();
     }
 }

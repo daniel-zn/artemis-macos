@@ -1,13 +1,17 @@
 {
   "keep": [
     "libs",
-    "build/integrate"
+    "build/integrate",
+    "build/tests-clipboard",
+    "build/tests-automouse",
+    "build/tests-macshortcuts",
+    "build/tests-macupdate"
   ],
   "workspaces": 1,
   "checks": [
     {
       "name": "build",
-      "run": "t=$(grep -E '^TAG = ' setup-deps.py); if [ ! -d libs/mac ] || [ \"$(cat libs/.integrate-deps 2>/dev/null)\" != \"$t\" ]; then python3 setup-deps.py && echo \"$t\" > libs/.integrate-deps || exit 1; fi; mkdir -p build/integrate && cd build/integrate && qmake6 ../../moonlight-qt.pro CONFIG+=release >/dev/null && make -j$(sysctl -n hw.perflevel0.physicalcpu 2>/dev/null || echo 4) -s",
+      "run": "t=$(grep -E '^TAG = ' setup-deps.py); if [ ! -d libs/mac ] || [ \"$(cat libs/.integrate-deps 2>/dev/null)\" != \"$t\" ]; then python3 setup-deps.py && echo \"$t\" > libs/.integrate-deps || exit 1; fi; mkdir -p build/integrate && cd build/integrate && qmake6 ../../moonlight-qt.pro CONFIG+=release CONFIG-=debug_and_release >/dev/null && make -j$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4) -s",
       "inputs": [
         "**",
         "!**/*.md",
@@ -22,7 +26,7 @@
     },
     {
       "name": "clipboard-unit",
-      "run": "mkdir -p build/tests-clipboard && cd build/tests-clipboard && qmake6 ../../tests/clipboardsync CONFIG+=sdk_no_version_check >/dev/null && make -s && ./tst_clipboardsync",
+      "run": "mkdir -p build/tests-clipboard && cd build/tests-clipboard && qmake6 ../../tests/clipboardsync CONFIG+=sdk_no_version_check >/dev/null && make -j$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4) -s && ./tst_clipboardsync",
       "inputs": [
         "app/streaming/clipboardsyncstate.*",
         "tests/clipboardsync/**"
@@ -31,7 +35,7 @@
     },
     {
       "name": "automouse-unit",
-      "run": "mkdir -p build/tests-automouse && cd build/tests-automouse && qmake6 ../../tests/automouse CONFIG+=sdk_no_version_check >/dev/null && make -s && ./tst_automouse",
+      "run": "mkdir -p build/tests-automouse && cd build/tests-automouse && qmake6 ../../tests/automouse CONFIG+=sdk_no_version_check >/dev/null && make -j$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4) -s && ./tst_automouse",
       "inputs": [
         "app/streaming/input/automousemode.*",
         "tests/automouse/**"
@@ -40,7 +44,7 @@
     },
     {
       "name": "macshortcuts-unit",
-      "run": "mkdir -p build/tests-macshortcuts && cd build/tests-macshortcuts && qmake6 ../../tests/macshortcuts CONFIG+=sdk_no_version_check >/dev/null && make -s && ./tst_macshortcuts",
+      "run": "mkdir -p build/tests-macshortcuts && cd build/tests-macshortcuts && qmake6 ../../tests/macshortcuts CONFIG+=sdk_no_version_check >/dev/null && make -j$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4) -s && ./tst_macshortcuts",
       "inputs": [
         "app/streaming/input/macshortcuts.*",
         "tests/macshortcuts/**"
@@ -49,7 +53,7 @@
     },
     {
       "name": "macupdate-unit",
-      "run": "mkdir -p build/tests-macupdate && cd build/tests-macupdate && qmake6 ../../tests/macupdate CONFIG+=sdk_no_version_check >/dev/null && make -s && ./tst_macupdate",
+      "run": "mkdir -p build/tests-macupdate && cd build/tests-macupdate && qmake6 ../../tests/macupdate CONFIG+=sdk_no_version_check >/dev/null && make -j$(sysctl -n hw.logicalcpu 2>/dev/null || echo 4) -s && ./tst_macupdate",
       "inputs": [
         "app/backend/macupdate.*",
         "tests/macupdate/**"
