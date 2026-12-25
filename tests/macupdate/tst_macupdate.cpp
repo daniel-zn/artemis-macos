@@ -229,7 +229,7 @@ private slots:
         QVERIFY(!extractApp(emptyDmg, m_Dir.path() + "/none").isEmpty());
     }
 
-    // Verifies that single-pass signature validation rejects tampered apps both with and without a team requirement.
+    // Verifies that tampered apps report an invalid signature (not a team mismatch) both with and without a team requirement.
     void rejectsTamperedAppWithTeamRequirement()
     {
         QString altered = makeApp("altered-team", kBundleId, 3430);
@@ -237,8 +237,10 @@ private slots:
         QVERIFY(res.open(QIODevice::Append));
         res.write(" tampered");
         res.close();
-        QVERIFY(!verifyApp(altered, kBundleId, 3430, "6G4QGZ2Q95").isEmpty());
-        QVERIFY(verifyApp(altered, kBundleId, 3430, QString()).contains("signature is invalid"));
+        QString withTeam = verifyApp(altered, kBundleId, 3430, "6G4QGZ2Q95");
+        QVERIFY2(withTeam.contains("signature is invalid"), qPrintable(withTeam));
+        QString withoutTeam = verifyApp(altered, kBundleId, 3430, QString());
+        QVERIFY2(withoutTeam.contains("signature is invalid"), qPrintable(withoutTeam));
     }
 
     // Where the app can be replaced
